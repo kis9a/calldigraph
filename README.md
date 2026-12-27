@@ -56,8 +56,8 @@ $ calldigraph -symbol 'github.com/example/api/usecase.(*BookingUsecaseImpl).GetP
 $ cat ./tmp/.exclude
 github.com/example/api/dto
 
-$ calldigraph -symbol 'github.com/example/api/usecase.(*BookingUsecaseImpl).GetPeriodic' . \
-  | -exclude ./tmp/.exclude \
-  | -exclude 'github.com/example/api/repository.*'
+$ calldigraph -symbol 'github.com/example/api/usecase.(*BookingUsecaseImpl).GetPeriodic' \
+  -exclude ./tmp/.exclude \
+  -exclude 'github.com/example/api/repository.*' .
 ...
 ```
