@@ -10,6 +10,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"golang.org/x/mod/modfile"
@@ -147,10 +148,16 @@ func (a *command) Run(ctx context.Context) error {
 	}
 
 	shouldExcludeSymbol := func(fullName string) bool {
+		generic := withoutTypeArgs(fullName)
+		method := strings.TrimSuffix(strings.TrimSuffix(generic, "$bound"), "$thunk")
 		for _, pattern := range a.conf.excludes {
-			matched, err := path.Match(pattern, fullName)
-			if err == nil && matched {
+			if pattern == fullName { // "[int]" would be a character class
 				return true
+			}
+			for _, name := range []string{fullName, generic, method} {
+				if matched, err := path.Match(pattern, name); err == nil && matched {
+					return true
+				}
 			}
 		}
 		return false
@@ -250,10 +257,10 @@ func (a *command) Run(ctx context.Context) error {
 
 		var funcEdges [][2]string
 		for fn, node := range cg.Nodes {
-			if fn == nil || fn.Pkg == nil || node == nil {
+			pkgPath := funcPackagePath(fn)
+			if pkgPath == "" || node == nil {
 				continue
 			}
-			pkgPath := fn.Package().Pkg.Path()
 			if shouldSkipPackage(pkgPath) {
 				continue
 			}
@@ -265,10 +272,10 @@ func (a *command) Run(ctx context.Context) error {
 			}
 			for _, out := range node.Out {
 				callee := out.Callee.Func
-				if callee == nil || callee.Pkg == nil {
+				calleePath := funcPackagePath(callee)
+				if calleePath == "" {
 					continue
 				}
-				calleePath := callee.Pkg.Pkg.Path()
 				if shouldSkipPackage(calleePath) {
 					continue
 				}
@@ -281,6 +288,10 @@ func (a *command) Run(ctx context.Context) error {
 				funcEdges = append(funcEdges, [2]string{fn.String(), callee.String()})
 			}
 		}
+
+		funcEdges = sortedEdges(funcEdges)
+		funcToTypeEdges = sortedEdges(funcToTypeEdges)
+		typeEdges = sortedEdges(typeEdges)
 
 		switch a.conf.outputType {
 		case "f":
@@ -338,6 +349,8 @@ func (a *command) Run(ctx context.Context) error {
 			!shouldExcludeSymbol(namedTypeString(rootNamed)) {
 			walkTypes(rootNamed)
 		}
+
+		typeEdges = sortedEdges(typeEdges)
 
 		switch a.conf.outputType {
 		case "s", "all":
@@ -630,6 +643,65 @@ func buildImplementerIndex(
 	return index
 }
 
+// withoutTypeArgs turns "pkg.Each[int]" into "pkg.Each".
+func withoutTypeArgs(name string) string {
+	var b strings.Builder
+	depth := 0
+	for _, r := range name {
+		switch {
+		case r == '[':
+			depth++
+		case r == ']':
+			depth--
+		case depth == 0:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+// funcPackagePath returns the path of the package fn belongs to, or "".
+// fn.Pkg is nil for the functions that SSA makes itself: instances of generic
+// functions, and wrappers of promoted methods and of method values. A promoted
+// method belongs to the type that has it, not to the one it was written for.
+func funcPackagePath(fn *ssa.Function) string {
+	for ; fn != nil; fn = fn.Parent() { // a closure belongs to its parent
+		if fn.Pkg != nil {
+			return fn.Pkg.Pkg.Path()
+		}
+		if origin := fn.Origin(); origin != nil && origin.Pkg != nil {
+			return origin.Pkg.Pkg.Path()
+		}
+		if recv := receiverType(fn); recv != nil {
+			if p := namedTypePackagePath(extractNamed(recv)); p != "" {
+				return p
+			}
+		}
+		if obj := fn.Object(); obj != nil && obj.Pkg() != nil {
+			return obj.Pkg().Path()
+		}
+	}
+	return ""
+}
+
+// receiverType returns the type whose method fn is, or nil. A method expression
+// takes the receiver as its first parameter.
+func receiverType(fn *ssa.Function) types.Type {
+	switch {
+	case fn.Signature.Recv() != nil:
+		return fn.Signature.Recv().Type()
+	case strings.HasSuffix(fn.Name(), "$thunk") && fn.Signature.Params().Len() > 0:
+		return fn.Signature.Params().At(0).Type()
+	}
+	return nil
+}
+
+// sortedEdges sorts edges and drops duplicates, so that two runs can be compared.
+func sortedEdges(edges [][2]string) [][2]string {
+	slices.SortFunc(edges, func(a, b [2]string) int { return slices.Compare(a[:], b[:]) })
+	return slices.Compact(edges)
+}
+
 func buildCallGraph(
 	prog *ssa.Program,
 	root *ssa.Function,
@@ -644,13 +716,10 @@ func buildCallGraph(
 
 	var dfs func(fn *ssa.Function)
 	dfs = func(fn *ssa.Function) {
-		if fn == nil || fn.Pkg == nil {
+		pkgPath := funcPackagePath(fn)
+		if pkgPath == "" || visited[fn] {
 			return
 		}
-		if visited[fn] {
-			return
-		}
-		pkgPath := fn.Package().Pkg.Path()
 		if skipPkg(pkgPath) {
 			return
 		}
@@ -679,7 +748,7 @@ func buildCallGraph(
 					}
 					continue
 				}
-				if callCommon.Value != nil {
+				if callCommon.IsInvoke() { // not a call of a function value
 					t := callCommon.Value.Type()
 					if t == nil {
 						continue
@@ -776,9 +845,14 @@ func buildStructEdgesFromPackages(
 
 func collectFunctionUsedTypes(fn *ssa.Function) []*types.Named {
 	found := make(map[*types.Named]bool)
+	seen := make(map[types.Type]bool) // a type can refer to itself
 
 	var collect func(types.Type)
 	collect = func(tt types.Type) {
+		if seen[tt] {
+			return
+		}
+		seen[tt] = true
 		named := extractNamed(tt)
 		if named != nil {
 			found[named] = true
