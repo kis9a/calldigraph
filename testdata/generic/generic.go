@@ -34,3 +34,10 @@ func Ranges(m map[string]Item, f Forest[Item]) {
 		}
 	}
 }
+
+func Expr(s *Service) { (*Service).Read(s, nil) }
+
+type Two struct {
+	Z Part
+	A Leaf
+}

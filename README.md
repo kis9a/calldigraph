@@ -61,3 +61,5 @@ $ calldigraph -symbol 'github.com/example/api/usecase.(*BookingUsecaseImpl).GetP
   -exclude 'github.com/example/api/repository' .
 ...
 ```
+
+Patterns follow Go's `path.Match`, and `*` does not cross a `/`. A name without type arguments, such as `example.com/p.Map`, excludes every instance of a generic function. For a single instance, escape the brackets: `example.com/p.Map\[string\]`.

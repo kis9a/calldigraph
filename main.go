@@ -149,11 +149,12 @@ func (a *command) Run(ctx context.Context) error {
 
 	shouldExcludeSymbol := func(fullName string) bool {
 		generic := withoutTypeArgs(fullName)
+		method := strings.TrimSuffix(strings.TrimSuffix(generic, "$bound"), "$thunk")
 		for _, pattern := range a.conf.excludes {
 			if pattern == fullName { // "[int]" would be a character class
 				return true
 			}
-			for _, name := range []string{fullName, generic} {
+			for _, name := range []string{fullName, generic, method} {
 				if matched, err := path.Match(pattern, name); err == nil && matched {
 					return true
 				}
@@ -671,8 +672,8 @@ func funcPackagePath(fn *ssa.Function) string {
 		if origin := fn.Origin(); origin != nil && origin.Pkg != nil {
 			return origin.Pkg.Pkg.Path()
 		}
-		if recv := fn.Signature.Recv(); recv != nil {
-			if p := namedTypePackagePath(extractNamed(recv.Type())); p != "" {
+		if recv := receiverType(fn); recv != nil {
+			if p := namedTypePackagePath(extractNamed(recv)); p != "" {
 				return p
 			}
 		}
@@ -681,6 +682,18 @@ func funcPackagePath(fn *ssa.Function) string {
 		}
 	}
 	return ""
+}
+
+// receiverType returns the type whose method fn is, or nil. A method expression
+// takes the receiver as its first parameter.
+func receiverType(fn *ssa.Function) types.Type {
+	switch {
+	case fn.Signature.Recv() != nil:
+		return fn.Signature.Recv().Type()
+	case strings.HasSuffix(fn.Name(), "$thunk") && fn.Signature.Params().Len() > 0:
+		return fn.Signature.Params().At(0).Type()
+	}
+	return nil
 }
 
 // sortedEdges sorts edges and drops duplicates, so that two runs can be compared.
