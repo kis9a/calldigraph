@@ -58,6 +58,6 @@ github.com/example/api/dto
 
 $ calldigraph -symbol 'github.com/example/api/usecase.(*BookingUsecaseImpl).GetPeriodic' \
   -exclude ./tmp/.exclude \
-  -exclude 'github.com/example/api/repository.*' .
+  -exclude 'github.com/example/api/repository' .
 ...
 ```

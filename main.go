@@ -148,10 +148,15 @@ func (a *command) Run(ctx context.Context) error {
 	}
 
 	shouldExcludeSymbol := func(fullName string) bool {
+		generic := withoutTypeArgs(fullName)
 		for _, pattern := range a.conf.excludes {
-			matched, err := path.Match(pattern, fullName)
-			if err == nil && matched {
+			if pattern == fullName { // "[int]" would be a character class
 				return true
+			}
+			for _, name := range []string{fullName, generic} {
+				if matched, err := path.Match(pattern, name); err == nil && matched {
+					return true
+				}
 			}
 		}
 		return false
@@ -637,9 +642,27 @@ func buildImplementerIndex(
 	return index
 }
 
-// funcPackagePath returns the path of the package fn was written in, or "".
+// withoutTypeArgs turns "pkg.Each[int]" into "pkg.Each".
+func withoutTypeArgs(name string) string {
+	var b strings.Builder
+	depth := 0
+	for _, r := range name {
+		switch {
+		case r == '[':
+			depth++
+		case r == ']':
+			depth--
+		case depth == 0:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+// funcPackagePath returns the path of the package fn belongs to, or "".
 // fn.Pkg is nil for the functions that SSA makes itself: instances of generic
-// functions, and wrappers of promoted methods and of method values.
+// functions, and wrappers of promoted methods and of method values. A promoted
+// method belongs to the type that has it, not to the one it was written for.
 func funcPackagePath(fn *ssa.Function) string {
 	for ; fn != nil; fn = fn.Parent() { // a closure belongs to its parent
 		if fn.Pkg != nil {
@@ -647,6 +670,11 @@ func funcPackagePath(fn *ssa.Function) string {
 		}
 		if origin := fn.Origin(); origin != nil && origin.Pkg != nil {
 			return origin.Pkg.Pkg.Path()
+		}
+		if recv := fn.Signature.Recv(); recv != nil {
+			if p := namedTypePackagePath(extractNamed(recv.Type())); p != "" {
+				return p
+			}
 		}
 		if obj := fn.Object(); obj != nil && obj.Pkg() != nil {
 			return obj.Pkg().Path()
@@ -707,7 +735,7 @@ func buildCallGraph(
 					}
 					continue
 				}
-				if callCommon.Value != nil {
+				if callCommon.IsInvoke() { // not a call of a function value
 					t := callCommon.Value.Type()
 					if t == nil {
 						continue
@@ -804,9 +832,14 @@ func buildStructEdgesFromPackages(
 
 func collectFunctionUsedTypes(fn *ssa.Function) []*types.Named {
 	found := make(map[*types.Named]bool)
+	seen := make(map[types.Type]bool) // a type can refer to itself
 
 	var collect func(types.Type)
 	collect = func(tt types.Type) {
+		if seen[tt] {
+			return
+		}
+		seen[tt] = true
 		named := extractNamed(tt)
 		if named != nil {
 			found[named] = true
